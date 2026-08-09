@@ -31,7 +31,7 @@ def main():
     prefix = detect_split_type(args.split_dir)
     emb = "random" if args.embedding_mode == "random" else "emb"
 
-    model = load_joint_model(args.model_path, device)
+    model = load_joint_model(args.model_path, device, task="link_pred")
     metrics = eval_link_prediction(model, Path(args.split_dir), args.embedding_mode, device)
     print(f"[{prefix}/{args.backbone}] link prediction:",
           {k: round(v, 4) for k, v in metrics.items()})
