@@ -126,6 +126,8 @@ def collect_all_split_positives(
         if not pos_path.exists():
             continue
         pos = np.load(pos_path)["edges"]
+        if pos.ndim != 2 or pos.shape[1] == 0:
+            continue  # skip empty splits (e.g. a 0-edge val_split when val_ratio=0)
         for i in range(pos.shape[1]):
             u, v = int(pos[0, i]), int(pos[1, i])
             all_pos_edges.add((u, v))

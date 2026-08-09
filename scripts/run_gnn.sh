@@ -15,8 +15,8 @@ PY="${PYTHON:-/home/haofeiy2/.conda/envs/artifact-linker/bin/python}"
 OUT="${OUT_DIR:-$ROOT/data/joint_sweep}"
 mkdir -p "$OUT"
 
-TRANS="$ROOT/data/artifact_graph_splits_v3_0314_transductive"
-INDUC="$ROOT/data/artifact_graph_splits_v3_0314_inductive"
+TRANS="${TRANS:-$ROOT/data/artifact_graph_splits_v3_0314_transductive}"
+INDUC="${INDUC:-$ROOT/data/artifact_graph_splits_v3_0314_inductive}"
 
 BACKBONES="${BACKBONES:-buddy neognn ncn ncnc gatv2}"
 SPLITS="${SPLITS:-trans induc}"

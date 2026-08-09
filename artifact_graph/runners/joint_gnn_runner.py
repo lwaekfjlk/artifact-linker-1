@@ -23,8 +23,12 @@ from ..utils.link_ranking_utils import load_link_ranking_data, compute_link_rank
 from ..utils.link_prediction_utils import load_link_prediction_data
 
 
-def load_joint_model(ckpt_path: str | Path, device: torch.device):
-    """Rebuild a trained joint model from a checkpoint saved by GNNJointTrainer.save_model."""
+def load_joint_model(ckpt_path: str | Path, device: torch.device, task: str | None = None):
+    """Rebuild a trained joint model from a checkpoint saved by GNNJointTrainer.save_model.
+
+    task in {"link_pred","link_rank","attr_pred","attr_rank"} selects that task's
+    val-selected weights. Falls back to the single default state for old checkpoints.
+    """
     ckpt = torch.load(str(ckpt_path), map_location=device, weights_only=False)
     mc = dict(ckpt["model_config"])
     cfg = JointModelConfig(
@@ -37,7 +41,13 @@ def load_joint_model(ckpt_path: str | Path, device: torch.device):
         model_type=mc.get("gnn_model_type", mc.get("model_type", "gatv2")),
     )
     model = build_joint_model(cfg, device, use_heckman=ckpt.get("use_heckman", False))
-    model.load_state_dict(ckpt["model_state_dict"])
+    import os
+    task = os.environ.get("CKPT_TASK") or task  # env override (e.g. CKPT_TASK=last)
+    per_task = ckpt.get("per_task_state_dict")
+    state = per_task.get(task) if (task and isinstance(per_task, dict)) else None
+    if state is None:
+        state = ckpt["model_state_dict"]
+    model.load_state_dict(state)
     model.eval()
     return model
 
