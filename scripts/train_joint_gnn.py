@@ -14,6 +14,7 @@ import argparse
 import sys
 from pathlib import Path
 
+import numpy as np
 import torch
 
 sys.path.append(str(Path(__file__).parent.parent))
@@ -53,12 +54,28 @@ def main():
 
     set_seed(args.seed)
 
+    # Checkpoint selection uses the held-out val_split (train:val:test = 7:1:2);
+    # test_split is NOT touched here. Datasets without a val_split — or with an
+    # EMPTY one (step7a writes a 0-edge val_split when val_ratio=0) — fall back
+    # to selecting on test (leaky) with a warning.
+    def _val_has_edges(d: Path) -> bool:
+        f = d / "pos_edges.npz"
+        if not f.exists():
+            return False
+        arr = np.load(f)["edges"]
+        return arr.ndim == 2 and arr.shape[1] > 0
+
+    val_dir = split_dir / "val_split"
+    if not _val_has_edges(val_dir):
+        print(f"[warn] no usable val_split at {val_dir}; selecting checkpoint on test_split (LEAKAGE).")
+        val_dir = split_dir / "test_split"
+
     forced_x = load_node_embeddings(str(split_dir), args.embedding_mode)
     G_tr, S_tr = load_attribute_split(str(split_dir / "train_split"), forced_x)
-    G_te, S_te = load_attribute_split(str(split_dir / "test_split"), forced_x)
-    for G in (G_tr, G_te):
+    G_va, S_va = load_attribute_split(str(val_dir), forced_x)
+    for G in (G_tr, G_va):
         G.x, G.edge_index = G.x.to(device), G.edge_index.to(device)
-    for S in (S_tr, S_te):
+    for S in (S_tr, S_va):
         S.edge_label_index = S.edge_label_index.to(device)
         S.edge_label = S.edge_label.to(device)
 
@@ -80,7 +97,7 @@ def main():
           f"params={sum(p.numel() for p in model.parameters()):,}")
 
     trainer = GNNJointTrainer(model, device, tcfg)
-    trainer.train(G_tr, S_tr, G_tr, S_te, verbose=False)
+    trainer.train(G_tr, S_tr, G_tr, S_va, verbose=False)
 
     model_path = Path(args.model_path) if args.model_path else (
         out_dir / f"{split_prefix}_joint_{args.backbone}_model_{emb_tag}.pth"

@@ -20,18 +20,19 @@ def load_all_splits(
 ) -> Tuple[Data, Data, Data, Data, Data, Data]:
     """Load train/val/test data and labeled-edge splits for standalone link prediction.
 
-    Matches the paper's split protocol (val_ratio=0.0, test_ratio=0.2): there is no
-    separate val partition — the test split is reused as val so the
-    ``ReduceLROnPlateau`` / early-stopping signal lives on the test distribution.
+    Uses the graph-splitting protocol (train:val:test = 7:1:2): the checkpoint /
+    early-stopping signal lives on the held-out ``val_split``; ``test_split`` is
+    only scored for the final evaluation. Datasets without a ``val_split``
+    directory fall back to reusing test as val (leaky) with a warning.
 
     Layout expected in split_dir:
       - node_embeddings_{voyage,random}.npy
       - train_split/{edges,pos_edges}.npz, node_metadata.json
+      - val_split/{edges,pos_edges}.npz
       - test_split/{edges,pos_edges}.npz [+ support_edges.npz for inductive]
 
     Returns six PyG ``Data`` objects:
       train_data, train_split, val_data, val_split, test_data, test_split
-    where ``val_*`` are aliases for ``test_*``.
 
     Convention used by GNNLinkTrainer / GNNLinkEvaluator:
       * ``*_data``  carries ``.x`` (features) and ``.edge_index`` (message-passing).
@@ -50,9 +51,28 @@ def load_all_splits(
     mode = "random" if use_random_embeddings else "embedding"
     x = load_node_embeddings(split_dir, mode).to(device)
 
+    # Resolve the validation split. The graph-splitting scripts write a dedicated
+    # val_split/ (train:val:test = 7:1:2); older datasets may lack it, or it may be
+    # EMPTY (step7a writes a 0-edge val_split when val_ratio=0). In either case we
+    # fall back to reusing test as val (leaky) with a warning.
+    def _val_has_edges(d: Path) -> bool:
+        f = d / "pos_edges.npz"
+        if not f.exists():
+            return False
+        a = np.load(f)["edges"]
+        return a.ndim == 2 and a.shape[1] > 0
+
+    val_dir = split_dir / "val_split"
+    val_is_test = not _val_has_edges(val_dir)
+    if val_is_test:
+        print(f"[load_all_splits] WARNING: no usable {val_dir}; reusing test as val (LEAKAGE).")
+        val_dir = split_dir / "test_split"
+
     train_mp = torch.from_numpy(np.load(split_dir / "train_split" / "edges.npz")["edges"]).long()
+    val_mp = torch.from_numpy(np.load(val_dir / "edges.npz")["edges"]).long()
     test_mp = torch.from_numpy(np.load(split_dir / "test_split" / "edges.npz")["edges"]).long()
     train_pos = torch.from_numpy(np.load(split_dir / "train_split" / "pos_edges.npz")["edges"]).long()
+    val_pos = torch.from_numpy(np.load(val_dir / "pos_edges.npz")["edges"]).long()
     test_pos = torch.from_numpy(np.load(split_dir / "test_split" / "pos_edges.npz")["edges"]).long()
 
     model_ids = sorted(int(nid) for nid, meta in node_metadata.items() if meta.get("type") == "model")
@@ -60,7 +80,7 @@ def load_all_splits(
 
     # Union of every observed positive (both directions) — used to filter negatives.
     pos_set = set()
-    for arr in (train_pos.numpy(), test_pos.numpy()):
+    for arr in (train_pos.numpy(), val_pos.numpy(), test_pos.numpy()):
         for i in range(arr.shape[1]):
             u, v = int(arr[0, i]), int(arr[1, i])
             pos_set.add((u, v))
@@ -107,7 +127,9 @@ def load_all_splits(
     train_datasets = torch.unique(train_pos[1])
     train_neg = _sample_neg(train_datasets, num=train_pos.size(1) * 10)
 
-    # Test negatives = full non-edge enumeration over test datasets.
+    # Val / test negatives = full non-edge enumeration over their datasets.
+    val_datasets = torch.unique(val_pos[1])
+    val_neg = _all_negatives_for_datasets(val_datasets)
     test_datasets = torch.unique(test_pos[1])
     test_neg = _all_negatives_for_datasets(test_datasets)
 
@@ -122,19 +144,19 @@ def load_all_splits(
         return s
 
     train_data = _make_data(train_mp)
+    val_data = _make_data(val_mp)
     test_data = _make_data(test_mp)
 
     train_split = _make_split(train_mp, train_pos, train_neg)
+    val_split = _make_split(val_mp, val_pos, val_neg)
     test_split = _make_split(test_mp, test_pos, test_neg)
-
-    # val_ratio=0.0 in the paper config — val IS test.
-    val_data = test_data
-    val_split = test_split
 
     print(
         f"[load_all_splits] num_nodes={num_nodes} "
         f"train_pos={train_pos.size(1)} train_neg={train_neg.size(1)} "
-        f"test_pos={test_pos.size(1)} test_neg={test_neg.size(1)} (val == test)"
+        f"val_pos={val_pos.size(1)} val_neg={val_neg.size(1)} "
+        f"test_pos={test_pos.size(1)} test_neg={test_neg.size(1)}"
+        f"{' (val == test, LEAKAGE)' if val_is_test else ''}"
     )
     return train_data, train_split, val_data, val_split, test_data, test_split
 

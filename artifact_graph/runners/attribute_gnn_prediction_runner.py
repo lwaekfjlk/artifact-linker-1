@@ -28,8 +28,22 @@ def run(config: AttributeConfig, output: Path) -> Dict[str, Any]:
 
     forced_x = load_node_embeddings(config.split_dir, config.embedding_mode)
     G_tr, S_tr = load_attribute_split(f"{config.split_dir}/train_split", forced_x, config.metric_name, metric_file=config.metric_file)
-    # Use test_split for validation (val merged into train)
-    G_va, S_va = load_attribute_split(f"{config.split_dir}/test_split", forced_x, config.metric_name, metric_file=config.metric_file)
+    # Select the checkpoint on the held-out val_split (train:val:test = 7:1:2);
+    # test_split is only scored for the final evaluation below. Fall back to
+    # test (leaky) with a warning when val is absent or EMPTY (step7a writes a
+    # 0-edge val_split when val_ratio=0).
+    import numpy as _np
+    def _val_has_edges(d):
+        f = d / "pos_edges.npz"
+        if not f.exists():
+            return False
+        a = _np.load(f)["edges"]
+        return a.ndim == 2 and a.shape[1] > 0
+    val_dir = Path(config.split_dir) / "val_split"
+    if not _val_has_edges(val_dir):
+        print(f"[warn] no usable val_split at {val_dir}; using test_split for validation (LEAKAGE).")
+        val_dir = Path(config.split_dir) / "test_split"
+    G_va, S_va = load_attribute_split(str(val_dir), forced_x, config.metric_name, metric_file=config.metric_file)
     G_te, S_te = load_attribute_split(f"{config.split_dir}/test_split", forced_x, config.metric_name, metric_file=config.metric_file)
 
     for G in (G_tr, G_va, G_te):
